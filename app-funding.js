@@ -130,7 +130,9 @@ function gantiHalaman(pageId) {
     document.getElementById('page-' + pageId).classList.add('active');
     document.getElementById('nav-' + pageId).classList.add('active');
 
-    if (pageId === 'penarikan' || pageId === 'pelunasan' || pageId === 'jadwal') renderData();
+    if (pageId === 'penarikan' || pageId === 'pelunasan') renderData();
+    // LAZY RENDER: tabel jadwal (ribuan baris) baru digambar saat halamannya dibuka
+    if (pageId === 'jadwal' && !isJadwalRendered) renderTabelJadwal();
     if (pageId === 'dashboard') renderDashboard();
     if (pageId === 'laporan') renderLaporanPeriode();
 }
@@ -264,6 +266,96 @@ function renderLaporanPeriode() {
 }
 
 // ==========================================
+// JADWAL ANGSURAN (LAZY RENDER + BATAS 100 BARIS)
+// ==========================================
+// Penanda apakah tabel jadwal sudah dirender dengan data terbaru
+var isJadwalRendered = false;
+var BATAS_TAMPIL_JADWAL = 100;
+
+function isHalamanAktif(pageId) {
+    var el = document.getElementById('page-' + pageId);
+    return !!(el && el.classList.contains('active'));
+}
+
+// Data jadwal yang lolos filter periode + kata kunci (dipakai tabel, ringkasan, dan export)
+function getJadwalTerfilter() {
+    var tglMulai = document.getElementById('filterTglMulai').value;
+    var tglSelesai = document.getElementById('filterTglSelesai').value;
+    var elCari = document.getElementById('inputCariJadwal');
+    var keyword = elCari ? elCari.value.toLowerCase().trim() : "";
+
+    return dbJadwalAngsuran.filter(j => {
+        if (j.tgl_jatuh_tempo === "-") return false;
+        if (j.status_bayar === "Lunas") return false; // yang sudah lunas tidak ikut ringkasan
+        if (tglMulai && j.tgl_jatuh_tempo < tglMulai) return false;
+        if (tglSelesai && j.tgl_jatuh_tempo > tglSelesai) return false;
+        if (keyword) {
+            return String(j.id_kontrak).toLowerCase().includes(keyword) ||
+                   String(j.id_jadwal || '').toLowerCase().includes(keyword);
+        }
+        return true;
+    });
+}
+
+function getStatusJadwal(j, today) {
+    var status = j.status_bayar || "Belum";
+    if (status === "Belum" && j.tgl_jatuh_tempo < today) status = "Menunggak (Lewat Tempo)";
+    return status;
+}
+
+function renderTabelJadwal() {
+    var tbody = document.getElementById('tBodyJadwal');
+    if (!tbody) return;
+
+    var today = new Date().toISOString().split('T')[0];
+    var hasilFilter = getJadwalTerfilter();
+
+    // Ringkasan dihitung dari seluruh hasil filter (bukan hanya 100 baris yang tampil)
+    var sumPokok = 0, sumBunga = 0;
+    hasilFilter.forEach(j => { sumPokok += (j.angsuran_pokok || 0); sumBunga += (j.angsuran_bunga || 0); });
+    document.getElementById('infoTotalPokokJadwal').innerText = formatRp(sumPokok);
+    document.getElementById('infoTotalBungaJadwal').innerText = formatRp(sumBunga);
+    document.getElementById('infoTotalTagihanJadwal').innerText = formatRp(sumPokok + sumBunga);
+
+    isJadwalRendered = true;
+
+    if (hasilFilter.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted">Data jadwal tidak ditemukan.</td></tr>';
+        return;
+    }
+
+    // Bangun HTML sekali jalan dengan map().join('') lalu tulis ke DOM satu kali
+    var rowsHTML = hasilFilter.slice(0, BATAS_TAMPIL_JADWAL).map(j => {
+        var status = getStatusJadwal(j, today);
+        var badge = "bg-warning text-dark";
+        if (status === "Lunas") badge = "bg-success";
+        else if (status.includes("Menunggak")) badge = "bg-danger text-white";
+        else if (status.includes("Void")) badge = "bg-secondary";
+        return `<tr>
+                <td><b>${j.id_kontrak}</b></td>
+                <td class="text-center">${j.angsuran_ke}</td>
+                <td>${j.tgl_jatuh_tempo}</td>
+                <td class="text-end">${formatRp(j.saldo_pokok_awal)}</td>
+                <td class="text-end">${formatRp(j.angsuran_pokok)}</td>
+                <td class="text-end">${formatRp(j.angsuran_bunga)}</td>
+                <td class="text-center"><span class="badge ${badge}">${status}</span></td>
+            </tr>`;
+    }).join('');
+
+    var infoBaris = hasilFilter.length > BATAS_TAMPIL_JADWAL
+        ? `<tr><td colspan="7" class="text-center text-muted small">Menampilkan ${BATAS_TAMPIL_JADWAL} dari ${hasilFilter.length} jadwal. Gunakan kotak pencarian ID Kontrak untuk melihat jadwal spesifik. Tombol Download tetap mengunduh semua ${hasilFilter.length} baris.</td></tr>`
+        : '';
+
+    tbody.innerHTML = rowsHTML + infoBaris;
+}
+
+var timerCariJadwal;
+function debounceCariJadwal() {
+    clearTimeout(timerCariJadwal);
+    timerCariJadwal = setTimeout(renderTabelJadwal, 300);
+}
+
+// ==========================================
 // RENDER DATA (DROPDOWNS & TABEL)
 // ==========================================
 function renderData() {
@@ -279,67 +371,9 @@ function renderData() {
         dbMasterFasilitas.forEach(m => selectFasUpload.innerHTML += `<option value="${m.id_fasilitas}">${m.kreditur} - ${m.nama_fasilitas}</option>`);
     }
 
-    // TABEL JADWAL ANGSURAN & FILTER PERIODE DENGAN INDIKATOR MENUNGGAK
-    var tbodyJadwal = document.getElementById('tBodyJadwal');
-    if (tbodyJadwal) {
-        tbodyJadwal.innerHTML = "";
-        let today = new Date().toISOString().split('T')[0];
-
-        var tglMulai = document.getElementById('filterTglMulai').value;
-        var tglSelesai = document.getElementById('filterTglSelesai').value;
-
-        let sumPokokJadwal = 0;
-        let sumBungaJadwal = 0;
-
-        let filteredJadwal = dbJadwalAngsuran.filter(j => {
-            if (j.tgl_jatuh_tempo === "-") return false;
-            
-            // Tambahkan baris ini agar yang sudah Lunas tidak ikut terhitung di ringkasan atas
-            if (j.status_bayar === "Lunas") return false; 
-
-            var tglMulai = document.getElementById('filterTglMulai').value;
-            var tglSelesai = document.getElementById('filterTglSelesai').value;
-            
-            if (!tglMulai && !tglSelesai) return true;
-            if (tglMulai && !tglSelesai) return j.tgl_jatuh_tempo >= tglMulai;
-            if (!tglMulai && tglSelesai) return j.tgl_jatuh_tempo <= tglSelesai;
-            return j.tgl_jatuh_tempo >= tglMulai && j.tgl_jatuh_tempo <= tglSelesai;
-        });
-
-        filteredJadwal.forEach(j => {
-            let currentStatus = j.status_bayar;
-            // Deteksi otomatis status menunggak jika belum lunas dan lewat tanggal hari ini
-            if (currentStatus === "Belum" && j.tgl_jatuh_tempo < today) {
-                currentStatus = "Menunggak (Lewat Tempo)";
-            }
-
-            let badgeColor = "bg-warning text-dark";
-            if (currentStatus === "Lunas") badgeColor = "bg-success";
-            else if (currentStatus.includes("Menunggak")) badgeColor = "bg-danger text-white";
-            else if (currentStatus.includes("Void")) badgeColor = "bg-secondary";
-
-            sumPokokJadwal += (j.angsuran_pokok || 0);
-            sumBungaJadwal += (j.angsuran_bunga || 0);
-
-            tbodyJadwal.innerHTML += `<tr>
-                <td><b>${j.id_kontrak}</b></td>
-                <td class="text-center">${j.angsuran_ke}</td>
-                <td>${j.tgl_jatuh_tempo}</td>
-                <td class="text-end">${formatRp(j.saldo_pokok_awal)}</td>
-                <td class="text-end">${formatRp(j.angsuran_pokok)}</td>
-                <td class="text-end">${formatRp(j.angsuran_bunga)}</td>
-                <td class="text-center"><span class="badge ${badgeColor}">${currentStatus}</span></td>
-            </tr>`;
-        });
-
-        var elPokok = document.getElementById('infoTotalPokokJadwal');
-        var elBunga = document.getElementById('infoTotalBungaJadwal');
-        var elTotal = document.getElementById('infoTotalTagihanJadwal');
-
-        if (elPokok) elPokok.innerText = formatRp(sumPokokJadwal);
-        if (elBunga) elBunga.innerText = formatRp(sumBungaJadwal);
-        if (elTotal) elTotal.innerText = formatRp(sumPokokJadwal + sumBungaJadwal);
-    }
+    // TABEL JADWAL ANGSURAN: lazy render, hanya digambar saat halaman Jadwal sedang dibuka
+    isJadwalRendered = false;
+    if (isHalamanAktif('jadwal')) renderTabelJadwal();
 
     // TABEL PENARIKAN DENGAN PENCARIAN OTOMATIS
     var tbodyPenarikan = document.getElementById('tBodyPenarikan');
@@ -798,7 +832,15 @@ function hapusPelunasan(idPelunasan) {
 // ==========================================
 function exportExcelDashboard() { var elt = document.getElementById('tabelDashboardExport'); XLSX.writeFile(XLSX.utils.table_to_book(elt, { sheet: "Dashboard" }), "Rekap_Dashboard_Funding.xlsx"); }
 function exportExcelLaporan() { var elt = document.getElementById('tabelLaporanPelunasanExport'); XLSX.writeFile(XLSX.utils.table_to_book(elt, { sheet: "Laporan_Pelunasan" }), "Laporan_Pelunasan_Periode.xlsx"); }
-function exportExcelJadwal() { var elt = document.getElementById('tabelJadwalExport'); XLSX.writeFile(XLSX.utils.table_to_book(elt, { sheet: "Jadwal_Angsuran" }), "Jadwal_Angsuran_Lengkap.xlsx"); }
+function exportExcelJadwal() {
+    // Tabel di layar dibatasi 100 baris, jadi export dibangun dari seluruh data hasil filter
+    var today = new Date().toISOString().split('T')[0];
+    var rows = [["ID Kontrak", "Angsuran Ke", "Jatuh Tempo", "Saldo Pokok Awal", "Angsuran Pokok", "Angsuran Bunga", "Status Bayar"]];
+    getJadwalTerfilter().forEach(j => rows.push([j.id_kontrak, j.angsuran_ke, j.tgl_jatuh_tempo, j.saldo_pokok_awal, j.angsuran_pokok, j.angsuran_bunga, getStatusJadwal(j, today)]));
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), "Jadwal_Angsuran");
+    XLSX.writeFile(wb, "Jadwal_Angsuran_Lengkap.xlsx");
+}
 
 // ==========================================
 // KELOLA MASTER FASILITAS
