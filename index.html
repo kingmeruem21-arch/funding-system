@@ -55,10 +55,10 @@
                     Filter Rentang Periode</h6>
                     <label class="form-label text-white-50 fw-bold small mb-1">Dari Tanggal:</label>
                 <input type="date" id="filterTglMulai" class="form-control form-control-sm mb-2"
-                    onchange="triggerFilterUpdate()">
+                    onchange="onFilterPeriodeChange()">
                 <label class="form-label text-white-50 fw-bold small mb-1">Sampai Tanggal (Cut-Off):</label>
                 <input type="date" id="filterTglSelesai" class="form-control form-control-sm mb-3"
-                    onchange="triggerFilterUpdate()">
+                    onchange="onFilterPeriodeChange()">
                 <button class="btn btn-outline-light btn-sm w-100 py-1 fw-bold" style="font-size: 0.75rem;"
                     onclick="resetFilterPeriode()">🔄 Reset Filter</button>
             </div>

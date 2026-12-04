@@ -114,7 +114,9 @@ var dbPenarikan = [];
 var dbJadwalAngsuran = [];
 var dbPelunasan = [];
 
-function formatRp(angka) { return new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(angka || 0); }
+// Formatter dibuat sekali saja (membuat Intl.NumberFormat baru di setiap panggilan sangat berat)
+var FORMAT_RP = new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 });
+function formatRp(angka) { return FORMAT_RP.format(angka || 0); }
 
 function formatInputRupiah(el) {
     let angka = el.value.replace(/[^,\d]/g, '').toString();
@@ -137,10 +139,27 @@ function gantiHalaman(pageId) {
     if (pageId === 'laporan') renderLaporanPeriode();
 }
 
+// Hanya halaman yang sedang dibuka yang dirender. Halaman lain dirender saat dibuka (lihat gantiHalaman).
 function triggerFilterUpdate() {
-    renderDashboard();
-    renderLaporanPeriode();
-    renderData();
+    clearTimeout(timerFilterPeriode);
+    isJadwalRendered = false;
+    if (isHalamanAktif('dashboard')) renderDashboard();
+    if (isHalamanAktif('laporan')) renderLaporanPeriode();
+    if (isHalamanAktif('jadwal')) renderTabelJadwal();
+}
+
+// Dipanggil dari input tanggal. Date picker memicu "change" berkali-kali saat hari/bulan/tahun
+// diketik atau digulir, jadi tunggu 400 ms setelah perubahan terakhir sebelum menghitung ulang.
+var timerFilterPeriode;
+function onFilterPeriodeChange() {
+    clearTimeout(timerFilterPeriode);
+    timerFilterPeriode = setTimeout(triggerFilterUpdate, 400);
+}
+
+function cocokRentang(tgl, tglMulai, tglSelesai) {
+    if (tglMulai && tgl < tglMulai) return false;
+    if (tglSelesai && tgl > tglSelesai) return false;
+    return true;
 }
 
 function resetFilterPeriode() {
@@ -158,7 +177,7 @@ function renderDashboard() {
     var cutOffDateStr = tglSelesai ? tglSelesai : '9999-12-31';
 
     var totalOSPendanaan = 0, totalKelonggaran = 0, totalGlobalLimit = 0, totalPenarikanRentang = 0, totalPembayaranRentang = 0;
-    var tbody = document.getElementById('tBodyRekapFasilitas'); tbody.innerHTML = "";
+    var tbody = document.getElementById('tBodyRekapFasilitas');
     var groupedData = {};
 
     dbMasterFasilitas.forEach(m => {
@@ -166,38 +185,35 @@ function renderDashboard() {
         groupedData[m.kreditur].push(m);
     });
 
+    // Agregasi penarikan & pelunasan per fasilitas dalam SATU kali lewat (bukan filter ulang per fasilitas)
+    var agg = {};
+    function aggFas(id) { return agg[id] || (agg[id] = { tarikCutOff: 0, lunasCutOff: 0, tarikRentang: 0, lunasRentang: 0 }); }
+    dbPenarikan.forEach(p => {
+        var a = aggFas(p.id_fasilitas);
+        if (p.tgl_realisasi <= cutOffDateStr) a.tarikCutOff += p.nilai_penarikan;
+        if (cocokRentang(p.tgl_realisasi, tglMulai, tglSelesai)) a.tarikRentang += p.nilai_penarikan;
+    });
+    dbPelunasan.forEach(pel => {
+        var a = aggFas(pel.id_fasilitas);
+        if (pel.tgl_bayar <= cutOffDateStr) a.lunasCutOff += pel.pokok_dibayar;
+        if (cocokRentang(pel.tgl_bayar, tglMulai, tglSelesai)) a.lunasRentang += pel.pokok_dibayar;
+    });
+
+    var html = [];
     for (let bank in groupedData) {
         var bankData = groupedData[bank];
         var subTotalLimit = 0, subTotalOS = 0, subTotalKelonggaran = 0;
 
         for (let i = 0; i < bankData.length; i++) {
             let fas = bankData[i];
+            let a = aggFas(fas.id_fasilitas);
 
-            let akumulasiPenarikanSemua = dbPenarikan.filter(p => p.id_fasilitas === fas.id_fasilitas && p.tgl_realisasi <= cutOffDateStr).reduce((sum, p) => sum + p.nilai_penarikan, 0);
-            let akumulasiPelunasanSemua = dbPelunasan.filter(pel => pel.id_fasilitas === fas.id_fasilitas && pel.tgl_bayar <= cutOffDateStr).reduce((sum, pel) => sum + pel.pokok_dibayar, 0);
-
-            let osFasilitas = (fas.baki_debet_awal || 0) + akumulasiPenarikanSemua - akumulasiPelunasanSemua;
+            let osFasilitas = (fas.baki_debet_awal || 0) + a.tarikCutOff - a.lunasCutOff;
             if (osFasilitas < 0) osFasilitas = 0;
             let kelonggaran = fas.limit_schedule - osFasilitas;
             if (kelonggaran < 0) kelonggaran = 0;
 
-            let penarikanDiRentang = dbPenarikan.filter(p => {
-                let match = p.id_fasilitas === fas.id_fasilitas; if (!match) return false;
-                if (tglMulai && tglSelesai) return p.tgl_realisasi >= tglMulai && p.tgl_realisasi <= tglSelesai;
-                if (tglMulai && !tglSelesai) return p.tgl_realisasi >= tglMulai;
-                if (!tglMulai && tglSelesai) return p.tgl_realisasi <= tglSelesai;
-                return true;
-            }).reduce((sum, p) => sum + p.nilai_penarikan, 0);
-
-            let pelunasanDiRentang = dbPelunasan.filter(pel => {
-                let match = pel.id_fasilitas === fas.id_fasilitas; if (!match) return false;
-                if (tglMulai && tglSelesai) return pel.tgl_bayar >= tglMulai && pel.tgl_bayar <= tglSelesai;
-                if (tglMulai && !tglSelesai) return pel.tgl_bayar >= tglMulai;
-                if (!tglMulai && tglSelesai) return pel.tgl_bayar <= tglSelesai;
-                return true;
-            }).reduce((sum, pel) => sum + pel.pokok_dibayar, 0);
-
-            totalPenarikanRentang += penarikanDiRentang; totalPembayaranRentang += pelunasanDiRentang;
+            totalPenarikanRentang += a.tarikRentang; totalPembayaranRentang += a.lunasRentang;
             subTotalLimit += fas.limit_schedule; subTotalOS += osFasilitas; subTotalKelonggaran += kelonggaran;
 
             let rowHTML = `<tr>`;
@@ -205,14 +221,15 @@ function renderDashboard() {
             rowHTML += `<td>${fas.jenis_fasilitas || '-'}</td><td>${fas.nama_fasilitas || '-'}</td><td>${fas.tujuan_fasilitas || '-'}</td><td>${fas.sifat_fasilitas}</td>
                 <td class="text-center">${fas.interest_rate}</td><td class="text-end">${formatRp(fas.limit_schedule)}</td>
                 <td class="text-end text-primary fw-bold">${formatRp(osFasilitas)}</td><td class="text-end text-success">${kelonggaran === 0 ? '-' : formatRp(kelonggaran)}</td></tr>`;
-            tbody.innerHTML += rowHTML;
+            html.push(rowHTML);
         }
 
-        tbody.innerHTML += `<tr class="table-secondary fw-bold"><td colspan="6" class="text-end">Total ${bank}</td><td class="text-end">${formatRp(subTotalLimit)}</td>
-            <td class="text-end text-primary">${formatRp(subTotalOS)}</td><td class="text-end text-success">${formatRp(subTotalKelonggaran)}</td></tr>`;
+        html.push(`<tr class="table-secondary fw-bold"><td colspan="6" class="text-end">Total ${bank}</td><td class="text-end">${formatRp(subTotalLimit)}</td>
+            <td class="text-end text-primary">${formatRp(subTotalOS)}</td><td class="text-end text-success">${formatRp(subTotalKelonggaran)}</td></tr>`);
 
         totalGlobalLimit += subTotalLimit; totalOSPendanaan += subTotalOS; totalKelonggaran += subTotalKelonggaran;
     }
+    tbody.innerHTML = html.join('');
 
     document.getElementById('tFootRekapFasilitas').innerHTML = `<tr class="table-dark text-white"><td colspan="6" class="text-end">TOTAL KESELURUHAN</td>
         <td class="text-end">${formatRp(totalGlobalLimit)}</td><td class="text-end">${formatRp(totalOSPendanaan)}</td><td class="text-end">${formatRp(totalKelonggaran)}</td></tr>`;
@@ -233,32 +250,20 @@ function renderLaporanPeriode() {
     var tbodyLapPelunasan = document.getElementById('tBodyLapPelunasan');
     if (!tbodyLapPenarikan) return;
 
-    tbodyLapPenarikan.innerHTML = ""; tbodyLapPelunasan.innerHTML = "";
     var totalPokok = 0, totalBunga = 0, totalPenarikan = 0;
 
-    var filteredPenarikan = dbPenarikan.filter(p => {
-        if (!tglMulai && !tglSelesai) return true;
-        if (tglMulai && !tglSelesai) return p.tgl_realisasi >= tglMulai;
-        if (!tglMulai && tglSelesai) return p.tgl_realisasi <= tglSelesai;
-        return p.tgl_realisasi >= tglMulai && p.tgl_realisasi <= tglSelesai;
-    });
-
-    filteredPenarikan.forEach(p => {
+    var htmlPenarikan = dbPenarikan.filter(p => cocokRentang(p.tgl_realisasi, tglMulai, tglSelesai)).map(p => {
         totalPenarikan += p.nilai_penarikan;
-        tbodyLapPenarikan.innerHTML += `<tr><td><b>${p.id_kontrak}</b></td><td>${p.id_fasilitas}</td><td>${p.nama_customer}</td><td>${p.tgl_realisasi}</td><td class="text-end fw-bold text-primary">${formatRp(p.nilai_penarikan)}</td></tr>`;
+        return `<tr><td><b>${p.id_kontrak}</b></td><td>${p.id_fasilitas}</td><td>${p.nama_customer}</td><td>${p.tgl_realisasi}</td><td class="text-end fw-bold text-primary">${formatRp(p.nilai_penarikan)}</td></tr>`;
     });
 
-    var filteredPelunasan = dbPelunasan.filter(pel => {
-        if (!tglMulai && !tglSelesai) return true;
-        if (tglMulai && !tglSelesai) return pel.tgl_bayar >= tglMulai;
-        if (!tglMulai && tglSelesai) return pel.tgl_bayar <= tglSelesai;
-        return pel.tgl_bayar >= tglMulai && pel.tgl_bayar <= tglSelesai;
-    });
-
-    filteredPelunasan.forEach(pel => {
+    var htmlPelunasan = dbPelunasan.filter(pel => cocokRentang(pel.tgl_bayar, tglMulai, tglSelesai)).map(pel => {
         totalPokok += pel.pokok_dibayar; totalBunga += pel.bunga_dibayar;
-        tbodyLapPelunasan.innerHTML += `<tr><td>${pel.id_pelunasan}</td><td>${pel.id_fasilitas}</td><td>${pel.tgl_bayar}</td><td><span class="badge bg-secondary">${pel.jenis_pelunasan}</span></td><td class="text-end text-success fw-bold">${formatRp(pel.pokok_dibayar)}</td><td class="text-end text-info fw-bold">${formatRp(pel.bunga_dibayar)}</td></tr>`;
+        return `<tr><td>${pel.id_pelunasan}</td><td>${pel.id_fasilitas}</td><td>${pel.tgl_bayar}</td><td><span class="badge bg-secondary">${pel.jenis_pelunasan}</span></td><td class="text-end text-success fw-bold">${formatRp(pel.pokok_dibayar)}</td><td class="text-end text-info fw-bold">${formatRp(pel.bunga_dibayar)}</td></tr>`;
     });
+
+    tbodyLapPenarikan.innerHTML = htmlPenarikan.join('');
+    tbodyLapPelunasan.innerHTML = htmlPelunasan.join('');
 
     document.getElementById('lapTotalPenarikan').innerText = formatRp(totalPenarikan);
     document.getElementById('lapTotalPokokBayar').innerText = formatRp(totalPokok);
@@ -361,14 +366,14 @@ function debounceCariJadwal() {
 function renderData() {
     var selectFasilitasPel = document.getElementById('pelIdFasilitas');
     if (selectFasilitasPel) {
-        selectFasilitasPel.innerHTML = '<option value="">-- Pilih Fasilitas Tujuan --</option>';
-        dbMasterFasilitas.forEach(m => selectFasilitasPel.innerHTML += `<option value="${m.id_fasilitas}">${m.kreditur} - ${m.nama_fasilitas}</option>`);
+        selectFasilitasPel.innerHTML = '<option value="">-- Pilih Fasilitas Tujuan --</option>' +
+            dbMasterFasilitas.map(m => `<option value="${m.id_fasilitas}">${m.kreditur} - ${m.nama_fasilitas}</option>`).join('');
     }
 
     var selectFasUpload = document.getElementById('pilihFasilitasUpload');
     if (selectFasUpload) {
-        selectFasUpload.innerHTML = '<option value="">-- Pilih Fasilitas Bank --</option>';
-        dbMasterFasilitas.forEach(m => selectFasUpload.innerHTML += `<option value="${m.id_fasilitas}">${m.kreditur} - ${m.nama_fasilitas}</option>`);
+        selectFasUpload.innerHTML = '<option value="">-- Pilih Fasilitas Bank --</option>' +
+            dbMasterFasilitas.map(m => `<option value="${m.id_fasilitas}">${m.kreditur} - ${m.nama_fasilitas}</option>`).join('');
     }
 
     // TABEL JADWAL ANGSURAN: lazy render, hanya digambar saat halaman Jadwal sedang dibuka
@@ -378,7 +383,6 @@ function renderData() {
     // TABEL PENARIKAN DENGAN PENCARIAN OTOMATIS
     var tbodyPenarikan = document.getElementById('tBodyPenarikan');
     if (tbodyPenarikan) {
-        tbodyPenarikan.innerHTML = "";
         var keywordCari = document.getElementById('inputCariPenarikan') ? document.getElementById('inputCariPenarikan').value.toLowerCase() : "";
 
         var filteredPenarikan = dbPenarikan.filter(p => {
@@ -392,14 +396,16 @@ function renderData() {
         if (filteredPenarikan.length === 0) {
             // Ubah colspan menjadi 9 karena ada tambahan 1 kolom baru
             tbodyPenarikan.innerHTML = `<tr><td colspan="9" class="text-center text-muted">Tidak ada data penarikan yang cocok dengan pencarian.</td></tr>`;
-        } else {
+} else {
+            // Total pokok dibayar per kontrak dihitung sekali (bukan filter dbPelunasan untuk setiap baris)
+            var pokokLunasPerKontrak = {};
+            dbPelunasan.forEach(pel => { pokokLunasPerKontrak[pel.id_kontrak] = (pokokLunasPerKontrak[pel.id_kontrak] || 0) + pel.pokok_dibayar; });
+            var htmlPenarikanRows = [];
             filteredPenarikan.forEach(p => {
                 
                 // === KALKULASI SISA OS PER KONTRAK ===
                 // Ambil semua total pokok yang sudah dibayar khusus untuk ID Kontrak ini
-                let totalPokokLunas = dbPelunasan
-                    .filter(pel => pel.id_kontrak === p.id_kontrak)
-                    .reduce((sum, pel) => sum + pel.pokok_dibayar, 0);
+                let totalPokokLunas = pokokLunasPerKontrak[p.id_kontrak] || 0;
                 
                 let sisaOS = p.nilai_penarikan - totalPokokLunas;
                 if (sisaOS < 0) sisaOS = 0; // Proteksi agar tidak minus jika ada lebih bayar desimal
@@ -408,7 +414,7 @@ function renderData() {
                 let textWarnaOS = sisaOS === 0 ? 'text-success' : 'text-danger';
                 // =====================================
 
-                tbodyPenarikan.innerHTML += `<tr>
+                htmlPenarikanRows.push(`<tr>
                     <td><b>${p.id_kontrak}</b></td>
                     <td>${p.id_fasilitas}</td>
                     <td>${p.nama_customer}</td>
@@ -418,20 +424,19 @@ function renderData() {
                     <td class="text-center">${p.tenor} Bln</td>
                     <td class="text-center"><span class="badge ${p.status.includes('Lunas') ? 'bg-success' : 'bg-primary'}">${p.status}</span></td>
                     <td class="text-center"><button class="btn btn-danger btn-sm py-0 px-2" onclick="hapusPenarikan('${p.id_kontrak}')">🗑️ Hapus</button></td>
-                </tr>`;
+                </tr>`);
             });
+            tbodyPenarikan.innerHTML = htmlPenarikanRows.join('');
         }
     }
 
     // TABEL RIWAYAT PELUNASAN
     var tbodyPelunasanPage = document.getElementById('tBodyPelunasanPage');
     if (tbodyPelunasanPage) {
-        tbodyPelunasanPage.innerHTML = "";
         if (dbPelunasan.length === 0) {
             tbodyPelunasanPage.innerHTML = `<tr><td colspan="8" class="text-center text-muted">Belum ada data pelunasan yang diinput.</td></tr>`;
         } else {
-            dbPelunasan.forEach(pel => {
-                tbodyPelunasanPage.innerHTML += `<tr>
+            tbodyPelunasanPage.innerHTML = dbPelunasan.map(pel => `<tr>
                     <td><b>${pel.id_pelunasan}</b></td>
                     <td>${pel.id_fasilitas}</td>
                     <td>${pel.id_kontrak || '-'}</td>
@@ -440,8 +445,7 @@ function renderData() {
                     <td class="text-end text-success fw-bold">${formatRp(pel.pokok_dibayar)}</td>
                     <td class="text-end text-info fw-bold">${formatRp(pel.bunga_dibayar)}</td>
                     <td class="text-center"><button class="btn btn-danger btn-sm py-0 px-2" onclick="hapusPelunasan('${pel.id_pelunasan}')">🗑️ Hapus</button></td>
-                </tr>`;
-            });
+                </tr>`).join('');
         }
     }
 }
