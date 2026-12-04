@@ -1100,6 +1100,8 @@ document.addEventListener("DOMContentLoaded", function () {
     fetch(WEB_APP_URL)
         .then(response => response.json())
         .then(data => {
+            if (data && data.status === "error") throw new Error(data.message || "Server error");
+            if (data && data.source) console.log("Data dimuat dari: " + data.source); // "cache" atau "spreadsheet"
             // Fungsi penerjemah: Mengubah teks dari Google Sheets kembali jadi Angka murni
             // Fungsi penerjemah yang sudah diperbaiki untuk membaca desimal
             function parseAngka(val) {
@@ -1111,19 +1113,19 @@ document.addEventListener("DOMContentLoaded", function () {
             }
 
             // Memasukkan data ke variabel aplikasi & Menerjemahkan angka-angkanya
-            dbMasterFasilitas = (data.dbMasterFasilitas || []).map(m => {
+            dbMasterFasilitas = (data.dbMasterFasilitas || data.master_fasilitas || []).map(m => {
                 m.limit_schedule = parseAngka(m.limit_schedule);
                 m.baki_debet_awal = parseAngka(m.baki_debet_awal);
                 return m;
             });
             
-            dbPenarikan = (data.dbPenarikan || []).map(p => {
+            dbPenarikan = (data.dbPenarikan || data.penarikan || []).map(p => {
                 p.nilai_penarikan = parseAngka(p.nilai_penarikan);
                 p.tenor = parseAngka(p.tenor);
                 return p;
             });
             
-            dbJadwalAngsuran = (data.dbJadwalAngsuran || []).map(j => {
+            dbJadwalAngsuran = (data.dbJadwalAngsuran || data.jadwal_angsuran || []).map(j => {
                 j.angsuran_pokok = parseAngka(j.angsuran_pokok);
                 j.angsuran_bunga = parseAngka(j.angsuran_bunga);
                 j.saldo_pokok_awal = parseAngka(j.saldo_pokok_awal);
@@ -1131,7 +1133,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 return j;
             });
             
-            dbPelunasan = (data.dbPelunasan || []).map(p => {
+            dbPelunasan = (data.dbPelunasan || data.pelunasan || []).map(p => {
                 p.pokok_dibayar = parseAngka(p.pokok_dibayar);
                 p.bunga_dibayar = parseAngka(p.bunga_dibayar);
                 return p;
